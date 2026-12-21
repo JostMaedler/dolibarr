@@ -36,7 +36,6 @@
  * \brief 		Class accountancy export
  */
 
-require_once DOL_DOCUMENT_ROOT.'/core/lib/functions.lib.php';
 require_once DOL_DOCUMENT_ROOT.'/core/lib/functions2.lib.php';
 require_once DOL_DOCUMENT_ROOT.'/core/class/hookmanager.class.php';
 require_once DOL_DOCUMENT_ROOT.'/core/lib/files.lib.php';
@@ -126,7 +125,7 @@ class AccountancyExport
 	 */
 	public function __construct(DoliDB $db)
 	{
-		global $conf, $hookmanager;
+		global $hookmanager;
 
 		$this->db = $db;
 		$this->separator = getDolGlobalString('ACCOUNTING_EXPORT_SEPARATORCSV');
@@ -386,8 +385,9 @@ class AccountancyExport
 		global $search_date_end, $hookmanager;	// Used into /accountancy/tpl/export_journal.tpl.php
 
 		// Define name of file to save
-		$filename = 'general_ledger-'.$this->getFormatCode($formatexportset);		// Used into /accountancy/tpl/export_journal.tpl.php
-		$type_export = 'general_ledger';											// Used into /accountancy/tpl/export_journal.tpl.php
+		$formatcode = $this->getFormatCode($formatexportset);
+		$filename = 'general_ledger-'.(!empty($formatcode) ? $formatcode : $formatexportset);	// Used into /accountancy/tpl/export_journal.tpl.php
+		$type_export = 'general_ledger';														// Used into /accountancy/tpl/export_journal.tpl.php
 
 		$completefilename = '';
 		$exportFile = null;
@@ -399,6 +399,7 @@ class AccountancyExport
 		$downloadFilePath = '';
 		$archiveFullName = '';
 		$archivePath = '';
+		/** @var array<string,array{name:string,path:string}> $archiveFileList */
 		$archiveFileList = array();
 		if ($withAttachment == 1) {
 			if ($downloadMode == 0) {
@@ -460,28 +461,31 @@ class AccountancyExport
 					return -1;
 				}
 
-				if (!empty($completefilename)) {
-					// create export file
-					$exportFileFullName = $completefilename;
-					$exportFileBaseName = basename($exportFileFullName);
-					$exportFileName = pathinfo($exportFileBaseName, PATHINFO_FILENAME);
-					$exportFilePath = $outputDir . '/' . $exportFileFullName;
-					$exportFile = fopen($exportFilePath, 'w');
-					if (!$exportFile) {
-						$this->errors[] = $langs->trans('ErrorFileNotFound', $exportFilePath);
-						return -1;
-					}
+				// Fallback if template did not set $completefilename
+				if (empty($completefilename)) {
+					$completefilename = dol_sanitizeFileName($filename).'_'.dol_print_date(dol_now(), '%Y%m%d%H%M%S').'.txt';
+				}
 
-					if ($withAttachment == 1) {
-						$archiveFileList[0] = array(
-							'path' => $exportFilePath,
-							'name' => $exportFileFullName,
-						);
+				// create export file
+				$exportFileFullName = $completefilename;
+				$exportFileBaseName = basename($exportFileFullName);
+				$exportFileName = pathinfo($exportFileBaseName, PATHINFO_FILENAME);
+				$exportFilePath = $outputDir . '/' . $exportFileFullName;
+				$exportFile = fopen($exportFilePath, 'w');
+				if (!$exportFile) {
+					$this->errors[] = $langs->trans('ErrorFileNotFound', $exportFilePath);
+					return -1;
+				}
 
-						// archive name and path
-						$archiveFullName = $exportFileName . '.zip';
-						$archivePath = $outputDir . '/' . $archiveFullName;
-					}
+				if ($withAttachment == 1) {
+					$archiveFileList['0'] = array(
+						'path' => $exportFilePath,
+						'name' => $exportFileFullName,
+					);
+
+					// archive name and path
+					$archiveFullName = $exportFileName . '.zip';
+					$archivePath = $outputDir . '/' . $archiveFullName;
 				}
 			}
 		}
@@ -553,11 +557,25 @@ class AccountancyExport
 				break;
 			default:
 				global $hookmanager;
-				$parameters = array('format' => $formatexportset, 'exportFile' => $exportFile);
-				// file contents will be created in the hooked function via print
+				$parameters = array(
+					'format' => $formatexportset,
+					'file' => $exportFile,
+					'filepath' => $exportFilePath,
+					'filefullname' => $exportFileFullName,
+				);
+				// file contents will be created in the hooked function via print and name will be returned.
 				$reshook = $hookmanager->executeHooks('export', $parameters, $TData);
 				if ($reshook != 1) {
+					// No module handled this format: remove the empty export file created above and report failure
 					$this->errors[] = $langs->trans('accountancy_error_modelnotfound');
+					if ($exportFile) {
+						fclose($exportFile);
+						dol_delete_file($exportFilePath, 1, 0, 1, null, false, 0);
+					}
+					return -1;
+				} elseif (!empty($hookmanager->resArray['downloadFileFullName']) && !empty($hookmanager->resArray['downloadFilePath'])) {
+					$exportFileFullName = $hookmanager->resArray['downloadFileFullName'];
+					$exportFilePath = $hookmanager->resArray['downloadFilePath'];
 				}
 				break;
 		}
@@ -889,7 +907,7 @@ class AccountancyExport
 	 *
 	 * Information on format: https://docplayer.fr/20769649-Fichier-d-entree-ascii-dans-quadracompta.html
 	 * Help to import in Quadra: https://wiki.dolibarr.org/index.php?title=Module_Comptabilit%C3%A9_en_Partie_Double#Import_vers_CEGID_Quadra
-	 * In QuadraCompta | Use menu : "Outils" > "Suivi des dossiers" > "Import ASCII(Compta)"
+	 * In QuadraCompta | Use menu: "Tools" > "Folder monitoring" > "ASCII Import (Accounting)"
 	 *
 	 * @param 	BookKeepingLine[]	$objectLines 	data
 	 * @param 	?resource			$exportFile		[=null] File resource to export or print if null
@@ -899,7 +917,7 @@ class AccountancyExport
 	 */
 	public function exportQuadratus($objectLines, $exportFile = null, $archiveFileList = array(), $withAttachment = 0)
 	{
-		global $conf, $db;
+		global $conf;
 
 		$end_line = "\r\n";
 
@@ -924,6 +942,15 @@ class AccountancyExport
 			$line->subledger_label = str_replace(array("- ", "…", "..."), "", $line->subledger_label);
 			$line->subledger_label = dol_string_unaccent($line->subledger_label);
 
+			// Quadratus is a fixed-width format: keep only printable ASCII so multibyte chars do not shift the next fields
+			$line->doc_ref = dol_string_nounprintableascii($line->doc_ref, 1, 1);
+			$line->label_operation = dol_string_nounprintableascii($line->label_operation, 1, 1);
+			$line->numero_compte = dol_string_nounprintableascii($line->numero_compte, 1, 1);
+			$line->label_compte = dol_string_nounprintableascii($line->label_compte, 1, 1);
+			$line->subledger_account = dol_string_nounprintableascii($line->subledger_account, 1, 1);
+			$line->subledger_label = dol_string_nounprintableascii($line->subledger_label, 1, 1);
+			$line->code_journal = dol_string_nounprintableascii($line->code_journal, 1, 1);
+
 			$code_compta = $line->numero_compte;
 			if (!empty($line->subledger_account)) {
 				$code_compta = $line->subledger_account;
@@ -936,12 +963,19 @@ class AccountancyExport
 				$tab['num_compte'] = str_pad(self::trunc($line->subledger_account, 8), 8);
 				$tab['lib_compte'] = str_pad(self::trunc($line->subledger_label, 30), 30);
 
+				// Field "Cle alpha" (7 chars). Old behaviour (before v23) prefixed it with 'C' (customer) or 'F' (supplier)
+				// followed by the 6 first chars of the thirdparty name. Set ACCOUNTING_EXPORT_QUADRATUS_LIBALPHA_PREFIX to keep it.
+				$libalpha_prefix = '';
+				if (getDolGlobalString('ACCOUNTING_EXPORT_QUADRATUS_LIBALPHA_PREFIX')) {
+					$libalpha_prefix = ($line->doc_type == 'supplier_invoice' ? 'F' : 'C');
+				}
+
 				if ($line->doc_type == 'customer_invoice') {
-					$tab['lib_alpha'] = strtoupper(self::trunc(dol_string_unaccent($line->subledger_label), 7));
+					$tab['lib_alpha'] = str_pad(strtoupper($libalpha_prefix.self::trunc(dol_string_unaccent($line->subledger_label), 7 - strlen($libalpha_prefix))), 7);
 					$tab['filler'] = str_repeat(' ', 52);
 					$tab['coll_compte'] = str_pad(self::trunc(getDolGlobalString('ACCOUNTING_ACCOUNT_CUSTOMER'), 8), 8);
 				} elseif ($line->doc_type == 'supplier_invoice') {
-					$tab['lib_alpha'] = strtoupper(self::trunc(dol_string_unaccent($line->subledger_label), 7));
+					$tab['lib_alpha'] = str_pad(strtoupper($libalpha_prefix.self::trunc(dol_string_unaccent($line->subledger_label), 7 - strlen($libalpha_prefix))), 7);
 					$tab['filler'] = str_repeat(' ', 52);
 					$tab['coll_compte'] = str_pad(self::trunc(getDolGlobalString('ACCOUNTING_ACCOUNT_SUPPLIER'), 8), 8);
 				} else {
@@ -1073,7 +1107,7 @@ class AccountancyExport
 					if ($objectDirPath && empty($conf->cache['archiveFileList_notfound'][$attachmentFileKey])) {
 						$arrayofinclusion = array();
 						// If it is a supplier invoice, we want to use last uploaded file
-						$arrayofinclusion[] = '^'.preg_quote($objectFileName, '/').(($line->doc_type == 'supplier_invoice') ? '.+' : '').'\.pdf$';
+						$arrayofinclusion[] = (($line->doc_type == 'supplier_invoice') ? '' : '^'.preg_quote($objectFileName, '/')).'\\.pdf$';
 
 						$fileFoundPath = '';
 						$fileFoundList = dol_dir_list($objectDirPath.'/'.$objectFileName, 'files', 0, implode('|', $arrayofinclusion), '(\.meta|_preview.*\.png)$', 'date', SORT_DESC, 0, 1);
@@ -1082,7 +1116,7 @@ class AccountancyExport
 							$attachmentFileNameTrunc = str_pad(self::trunc((string) $line->piece_num, 8), 8, '0', STR_PAD_LEFT);
 
 							foreach ($fileFoundList as $fileFound) {
-								if (strstr($fileFound['name'], $objectFileName)) {
+								if (strstr($fileFound['name'], $objectFileName) || $line->doc_type == 'supplier_invoice') {
 									// skip native invoice pdfs (canelle)
 									// We want to retrieve an attachment representative of the supplier invoice, not a fake document generated by Dolibarr.
 									if ($line->doc_type == 'supplier_invoice') {
@@ -1415,28 +1449,28 @@ class AccountancyExport
 		foreach ($objectLines as $line) {
 			$date_document = dol_print_date($line->doc_date, '%d/%m/%Y');
 
-			/*** preparation du champ label operation pour istea ***/
-			// retrecissement du champs car ISTEA n'affiche pas bcp de caract�re.
+			/*** prepare label operation field for ISTEA ***/
+			// truncate the field because ISTEA does not display many characters.
 			$search = array('Paiement fournisseur ', 'Virement ', 'Paiement ');
 			$replace = array('Paiemt fourn ','Virt ','Paiemt ');
 			$label_operation = str_replace($search, $replace, $line->label_operation);
-			// encadrement par des ' si le champs contient le separateur
+			// frame with quotes if field contains the separator
 			$label_operation = preg_match('/'.$separator.'/', $label_operation) ? "'".$label_operation."'" : $label_operation;
 
 			$tab = array();
 			// export configurable
-			$tab[] = $line->piece_num;	// colonne 1 : numero de piece	ISTEA
-			$tab[] = $date_document;	// colonne 2 : date				ISTEA
-			$tab[] = $line->doc_ref;	// colonne 3 : reference piece 	ISTEA
-			$tab[] = array_key_exists($line->piece_num, $tiers) ? $tiers[$line->piece_num] : '';	// colonne 4 : nom tiers	ISTEA
-			$tab[] = length_accountg(($line->subledger_account && (substr($line->subledger_account, 0, 2) == substr($line->numero_compte, 0, 2))) ? $line->subledger_account : $line->numero_compte);	// colonne 5 : numero de compte	ISTEA
-			$tab[] = length_accountg($line->subledger_account ? $line->subledger_account : $line->numero_compte);	// colonne 6 : numero de compte
-			$tab[] = length_accountg($line->subledger_account ? $line->numero_compte : '');	// G					// colonne 7 : numero de compte principal (divers paiement ou 40100000 ou 41100000)
-			$tab[] = ($line->doc_type == 'bank') ? $label_operation : ($line->subledger_account ? $line->subledger_label : $line->label_compte);	// colonne 8 : label de l'operation		ISTEA
-			$tab[] = $label_operation;	// colonne 9 : label de l'operation (semble non prise en compte par ISTEA)
-			$tab[] = price2num($line->debit);	// colonne 10 : debit		ISTEA
-			$tab[] = price2num($line->credit);	// colonne 11 : credit		ISTEA
-			$tab[] = $line->code_journal;		// colonne 12 : journal		ISTEA
+			$tab[] = $line->piece_num;	// column 1: piece number	ISTEA
+			$tab[] = $date_document;	// column 2: date				ISTEA
+			$tab[] = $line->doc_ref;	// column 3: piece reference 	ISTEA
+			$tab[] = array_key_exists($line->piece_num, $tiers) ? $tiers[$line->piece_num] : '';	// column 4: third party name	ISTEA
+			$tab[] = length_accountg(($line->subledger_account && (substr($line->subledger_account, 0, 2) == substr($line->numero_compte, 0, 2))) ? $line->subledger_account : $line->numero_compte);	// column 5: account number	ISTEA
+			$tab[] = length_accountg($line->subledger_account ? $line->subledger_account : $line->numero_compte);	// column 6: account number
+			$tab[] = length_accountg($line->subledger_account ? $line->numero_compte : '');	// G					// column 7: main account number (various payments or 40100000 or 41100000)
+			$tab[] = ($line->doc_type == 'bank') ? $label_operation : ($line->subledger_account ? $line->subledger_label : $line->label_compte);	// column 8: operation label		ISTEA
+			$tab[] = $label_operation;	// column 9: operation label (seems not taken into account by ISTEA)
+			$tab[] = price2num($line->debit);	// column 10: debit		ISTEA
+			$tab[] = price2num($line->credit);	// column 11: credit		ISTEA
+			$tab[] = $line->code_journal;		// column 12: journal		ISTEA
 
 			$output = mb_convert_encoding('"'.implode('"'.$separator.'"', $tab).'"'.$this->end_line, 'ISO-8859-1');
 			if ($exportFile) {
@@ -1539,6 +1573,7 @@ class AccountancyExport
 
 				// FEC:JournalLib
 				$labeljournal = dol_string_unaccent($langs->transnoentities($line->journal_label));
+				$labeljournal = str_replace(array("\t", "\n", "\r"), " ", $labeljournal);
 				$labeljournal = dol_string_nospecial($labeljournal, ' ');
 				$tab[] = $labeljournal;
 
@@ -1552,15 +1587,18 @@ class AccountancyExport
 				$tab[] = length_accountg($line->numero_compte);
 
 				// FEC:CompteLib
+				$line->label_compte = str_replace(array("\t", "\n", "\r"), " ", $line->label_compte);
 				$tab[] = dol_string_unaccent($line->label_compte);
 
 				// FEC:CompAuxNum
 				$tab[] = length_accounta($line->subledger_account);
 
 				// FEC:CompAuxLib
+				$line->subledger_label = str_replace(array("\t", "\n", "\r"), " ", $line->subledger_label);
 				$tab[] = dol_string_unaccent($line->subledger_label);
 
 				// FEC:PieceRef
+				$line->doc_ref = str_replace(array("\t", "\n", "\r"), " ", $line->doc_ref);
 				$tab[] = $line->doc_ref;
 
 				// FEC:PieceDate
@@ -1579,6 +1617,7 @@ class AccountancyExport
 				$tab[] = price2fec($line->credit);
 
 				// FEC:EcritureLet
+				$line->lettering_code = str_replace(array("\t", "\n", "\r"), " ", (string) $line->lettering_code);
 				$tab[] = $line->lettering_code;
 
 				// FEC:DateLet
@@ -1630,7 +1669,7 @@ class AccountancyExport
 						if ($objectDirPath && empty($conf->cache['archiveFileList_notfound'][$attachmentFileKey])) {
 							$arrayofinclusion = array();
 							// If it is a supplier invoice, we want to use last uploaded file
-							$arrayofinclusion[] = '^'.preg_quote($objectFileName, '/').(($line->doc_type == 'supplier_invoice') ? '.+' : '').'\.pdf$';
+							$arrayofinclusion[] = (($line->doc_type == 'supplier_invoice') ? '' : '^'.preg_quote($objectFileName, '/')).'\\.pdf$';
 
 							$fileFoundPath = '';	// The path of last file found
 							$fileFoundList = dol_dir_list($objectDirPath.'/'.$objectFileName, 'files', 0, implode('|', $arrayofinclusion), '(\.meta|_preview.*\.png)$', 'date', SORT_DESC, 0, 1);
@@ -1639,7 +1678,7 @@ class AccountancyExport
 								$attachmentFileNameTrunc = $line->doc_ref;
 
 								foreach ($fileFoundList as $fileFound) {
-									if (strstr($fileFound['name'], $objectFileName)) {
+									if (strstr($fileFound['name'], $objectFileName) || $line->doc_type == 'supplier_invoice') {
 										// skip native invoice pdfs (canelle)
 										// We want to retrieve an attachment representative of the supplier invoice, not a fake document generated by Dolibarr.
 										if ($line->doc_type == 'supplier_invoice') {
@@ -1779,6 +1818,7 @@ class AccountancyExport
 
 				// FEC:JournalLib
 				$labeljournal = dol_string_unaccent($langs->transnoentities($line->journal_label));
+				$labeljournal = str_replace(array("\t", "\n", "\r"), " ", $labeljournal);
 				$labeljournal = dol_string_nospecial($labeljournal, ' ');
 				$tab[] = $labeljournal;
 
@@ -1792,15 +1832,18 @@ class AccountancyExport
 				$tab[] = length_accountg($line->numero_compte);
 
 				// FEC:CompteLib
+				$line->label_compte = str_replace(array("\t", "\n", "\r"), " ", $line->label_compte);
 				$tab[] = dol_string_unaccent($line->label_compte);
 
 				// FEC:CompAuxNum
 				$tab[] = length_accounta($line->subledger_account);
 
 				// FEC:CompAuxLib
+				$line->subledger_label = str_replace(array("\t", "\n", "\r"), " ", $line->subledger_label);
 				$tab[] = dol_string_unaccent($line->subledger_label);
 
 				// FEC:PieceRef
+				$line->doc_ref = str_replace(array("\t", "\n", "\r"), " ", $line->doc_ref);
 				$tab[] = $line->doc_ref;
 
 				// FEC:PieceDate
@@ -1819,6 +1862,7 @@ class AccountancyExport
 				$tab[] = price2fec($line->credit);
 
 				// FEC:EcritureLet
+				$line->lettering_code = str_replace(array("\t", "\n", "\r"), " ", (string) $line->lettering_code);
 				$tab[] = $line->lettering_code;
 
 				// FEC:DateLet
@@ -1870,7 +1914,7 @@ class AccountancyExport
 						if ($objectDirPath && empty($conf->cache['archiveFileList_notfound'][$attachmentFileKey])) {
 							$arrayofinclusion = array();
 							// If it is a supplier invoice, we want to use last uploaded file
-							$arrayofinclusion[] = '^'.preg_quote($objectFileName, '/').(($line->doc_type == 'supplier_invoice') ? '.+' : '').'\.pdf$';
+							$arrayofinclusion[] = (($line->doc_type == 'supplier_invoice') ? '' : '^'.preg_quote($objectFileName, '/')).'\\.pdf$';
 
 							$fileFoundPath = '';	// The path of last file found
 							$fileFoundList = dol_dir_list($objectDirPath.'/'.$objectFileName, 'files', 0, implode('|', $arrayofinclusion), '(\.meta|_preview.*\.png)$', 'date', SORT_DESC, 0, 1);
@@ -1879,7 +1923,7 @@ class AccountancyExport
 								$attachmentFileNameTrunc = $line->doc_ref;
 
 								foreach ($fileFoundList as $fileFound) {
-									if (strstr($fileFound['name'], $objectFileName)) {
+									if (strstr($fileFound['name'], $objectFileName) || $line->doc_type == 'supplier_invoice') {
 										// skip native invoice pdfs (canelle)
 										// We want to retrieve an attachment representative of the supplier invoice, not a fake document generated by Dolibarr.
 										if ($line->doc_type == 'supplier_invoice') {

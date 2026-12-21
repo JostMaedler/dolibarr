@@ -221,7 +221,7 @@ class ModeleBoxes // Can't be abstract as it is instantiated to build "empty" bo
 		// Recupere liste des boites d'un user si ce dernier a sa propre liste
 		$sql = "SELECT b.rowid as id, b.box_id, b.position, b.box_order, b.fk_user";
 		$sql .= " FROM ".MAIN_DB_PREFIX."boxes as b";
-		$sql .= " WHERE b.entity = ".$conf->entity;
+		$sql .= " WHERE b.entity = ".((int) $conf->entity);
 		$sql .= " AND b.rowid = ".((int) $rowid);
 
 		dol_syslog(get_class($this)."::fetch rowid=".((int) $rowid));
@@ -311,7 +311,9 @@ class ModeleBoxes // Can't be abstract as it is instantiated to build "empty" bo
 				$out .= ' title="'.dolPrintHTMLForAttribute($s).'"';
 				$out .= '>';
 				if (!empty($conf->use_javascript_ajax)) {
-					$out .= '<div class="tdoverflowmax400 maxwidth250onsmartphone float">';
+					// Flex container so the title uses all the width left by the icons, without enlarging the table
+					$out .= '<div class="boxtitlecontainer">';
+					$out .= '<div class="boxtitletext">';
 				}
 				if (!empty($head['text']) && !is_array($head['text'])) {
 					$out .= $s;
@@ -343,6 +345,7 @@ class ModeleBoxes // Can't be abstract as it is instantiated to build "empty" bo
 					}
 					$out .= '<input type="hidden" id="boxlabelentry'.$this->box_id.'" value="'.dolPrintHTMLForAttribute($label).'">';
 					$out .= '</div>';
+					$out .= '</div>';	// End of boxtitlecontainer
 				}
 
 				$out .= "</th>";

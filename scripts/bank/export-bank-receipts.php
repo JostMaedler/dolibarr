@@ -2,7 +2,7 @@
 <?php
 /*
  * Copyright (C) 2013       Laurent Destailleur     <eldy@users.sourceforge.net>
- * Copyright (C) 2024-2025	MDW						<mdeweerd@users.noreply.github.com>
+ * Copyright (C) 2024-2026	MDW						<mdeweerd@users.noreply.github.com>
  * Copyright (C) 2024-2026  Frédéric France         <frederic.france@free.fr>
  *
  * This program is free software; you can redistribute it and/or modify
@@ -73,7 +73,7 @@ $hookmanager->initHooks(array('cli'));
 
 @set_time_limit(0);
 print "***** ".$script_file." (".$version.") pid=".dol_getmypid()." *****\n";
-dol_syslog($script_file." launched with arg ".implode(',', $argv));
+dol_syslog($script_file." launched with arg ".implode(',', isset($argv) ? $argv : array()));
 
 if (!isset($argv[3]) || !$argv[3]) {
 	print "Usage: ".$script_file." bank_ref [bank_receipt_number|all|empty] (csv|tsv|excel|excel2007) [lang=xx_XX]\n";
@@ -261,7 +261,7 @@ if ($resql) {
 			$sql2 = "SELECT sum(b.amount) as amount";
 			$sql2 .= " FROM ".MAIN_DB_PREFIX."bank as b";
 			$sql2 .= " WHERE b.num_releve < '".$db->escape($objp->num_releve)."'";
-			$sql2 .= " AND b.fk_account = ".$objp->bankid;
+			$sql2 .= " AND b.fk_account = ".((int) $objp->bankid);
 			$resql2 = $db->query($sql2);
 			if ($resql2) {
 				$obj2 = $db->fetch_object($resql2);

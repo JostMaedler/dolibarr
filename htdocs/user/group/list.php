@@ -4,7 +4,7 @@
  * Copyright (C) 2005-2024	Regis Houssin			<regis.houssin@inodbox.com>
  * Copyright (C) 2011		Herve Prot				<herve.prot@symeos.com>
  * Copyright (C) 2019-2026  Frédéric France			<frederic.france@free.fr>
- * Copyright (C) 2025		MDW						<mdeweerd@users.noreply.github.com>
+ * Copyright (C) 2025-2026	MDW						<mdeweerd@users.noreply.github.com>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -90,6 +90,9 @@ if (!$sortorder) {
 }
 
 $arrayfields = array();
+// Add hook to complete $arrayfield
+$parameters = array('arrayfields' => &$arrayfields);
+$reshook = $hookmanager->executeHooks('completeArrayFields', $parameters, $object, $action); // Note that $action and $object may have been modified by hook
 
 // List of fields to search into when doing a "search in all"
 $fieldstosearchall = array();
@@ -111,10 +114,11 @@ if (!$user->hasRight("user", "user", "read") && !$user->admin) {
 
 // Define if user can modify other users and permissions
 $caneditperms = (isModEnabled('multicompany') && !empty($user->entity) && getDolGlobalString('MULTICOMPANY_TRANSVERSE_MODE') ? false : (!empty($user->admin) || $user->hasRight("user", "user", "write")));
-$permissiontodelete = $caneditperms;
+$permissiontodelete = (isModEnabled('multicompany') && !empty($user->entity) && getDolGlobalString('MULTICOMPANY_TRANSVERSE_MODE') ? false : (!empty($user->admin) || $user->hasRight("user", "user", "delete")));
 // Advanced permissions
 if (getDolGlobalString('MAIN_USE_ADVANCED_PERMS')) {
 	$caneditperms = (isModEnabled('multicompany') && !empty($user->entity) && getDolGlobalString('MULTICOMPANY_TRANSVERSE_MODE') ? false : ($user->admin || $user->hasRight("user", "group_advance", "write")));
+	$permissiontodelete = (isModEnabled('multicompany') && !empty($user->entity) && getDolGlobalString('MULTICOMPANY_TRANSVERSE_MODE') ? false : ($user->admin || $user->hasRight("user", "group_advance", "delete")));
 }
 
 
@@ -181,17 +185,18 @@ $morecss = array();
 
 // Build and execute select
 // --------------------------------------------------------------------
-$sql = "SELECT g.rowid, g.nom as name, g.note, g.entity, g.datec, g.tms, COUNT(DISTINCT ugu.fk_user) as nb, COUNT(DISTINCT ugr.fk_id) as nbpermissions";
+// Count with subqueries: joining both tables would multiply the members of each group by its permissions
+$sql = "SELECT g.rowid, g.nom as name, g.note, g.entity, g.datec, g.tms,";
+$sql .= " (SELECT COUNT(DISTINCT ugu.fk_user) FROM ".MAIN_DB_PREFIX."usergroup_user as ugu WHERE ugu.fk_usergroup = g.rowid) as nb,";
+$sql .= " (SELECT COUNT(DISTINCT ugr.fk_id) FROM ".MAIN_DB_PREFIX."usergroup_rights as ugr WHERE ugr.fk_usergroup = g.rowid) as nbpermissions";
 
 $sqlfields = $sql;
 
 $sql .= " FROM ".MAIN_DB_PREFIX."usergroup as g";
-$sql .= " LEFT JOIN ".MAIN_DB_PREFIX."usergroup_user as ugu ON ugu.fk_usergroup = g.rowid";
-$sql .= " LEFT JOIN ".MAIN_DB_PREFIX."usergroup_rights as ugr ON ugr.fk_usergroup = g.rowid";
 if (isModEnabled('multicompany') && $conf->entity == 1 && (getDolGlobalInt('MULTICOMPANY_TRANSVERSE_MODE') || ($user->admin && !$user->entity))) {
 	$sql .= " WHERE g.entity IS NOT NULL";
 } else {
-	$sql .= " WHERE g.entity IN (0,".$conf->entity.")";
+	$sql .= " WHERE g.entity IN (0,".((int) $conf->entity).")";
 }
 if (!empty($search_group)) {
 	natural_search(array("g.nom", "g.note"), $search_group);
@@ -199,7 +204,6 @@ if (!empty($search_group)) {
 if ($search_all) {
 	$sql .= natural_search(array("g.nom", "g.note"), $search_all);
 }
-$sql .= " GROUP BY g.rowid, g.nom, g.note, g.entity, g.datec, g.tms";
 
 // Count total nb of records
 $nbtotalofrecords = '';

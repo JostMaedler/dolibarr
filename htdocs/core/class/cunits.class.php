@@ -1,6 +1,6 @@
 <?php
 /* Copyright (C) 2007-2011  Laurent Destailleur     <eldy@users.sourceforge.net>
- * Copyright (C) 2024-2025	MDW						<mdeweerd@users.noreply.github.com>
+ * Copyright (C) 2024-2026	MDW						<mdeweerd@users.noreply.github.com>
  * Copyright (C) 2024-2026  Frédéric France         <frederic.france@free.fr>
  *
  * This program is free software; you can redistribute it and/or modify
@@ -272,7 +272,7 @@ class CUnits extends CommonDict
 				}
 			}
 			if (count($sqlwhere) > 0) {
-				$sql .= ' AND ('.implode(' '.$this->db->escape($filtermode).' ', $sqlwhere).')';
+				$sql .= ' AND ('.implode(' '.$this->db->sanitize($filtermode).' ', $sqlwhere).')';
 			}
 
 			$filter = '';
@@ -372,7 +372,7 @@ class CUnits extends CommonDict
 		$sql .= " short_label=".(isset($this->short_label) ? "'".$this->db->escape($this->short_label)."'" : "null").",";
 		$sql .= " unit_type=".(isset($this->unit_type) ? "'".$this->db->escape($this->unit_type)."'" : "null").",";
 		$sql .= " scale=".(isset($this->scale) ? "'".$this->db->escape((string) $this->scale)."'" : "null").",";
-		$sql .= " active=".(isset($this->active) ? $this->active : "null");
+		$sql .= " active=".(isset($this->active) ? ((int) $this->active) : "null");
 		$sql .= " WHERE rowid=".((int) $this->id);
 
 		$this->db->begin();
@@ -478,6 +478,64 @@ class CUnits extends CommonDict
 			}
 		}
 		return round($value, 2);
+	}
+
+	/**
+	 * Convert a value into another unit of the same unit type. Unlike unitConverter(), the value is
+	 * returned unrounded and the conversion is refused when both units are not comparable.
+	 *
+	 * @param	float|string	$value			Value to convert
+	 * @param	?int			$fk_unit		Id of the unit $value is expressed in
+	 * @param	?int			$fk_new_unit	Id of the unit to convert the value into
+	 * @return	float|false						Converted value, or false if the 2 units are not comparable
+	 * @see unitConverter()
+	 */
+	public function unitConverterSameType($value, $fk_unit, $fk_new_unit)
+	{
+		$value = (float) price2num($value);
+		$fk_unit = (int) $fk_unit;
+		$fk_new_unit = (int) $fk_new_unit;
+
+		if ($fk_unit <= 0 || $fk_new_unit <= 0) {
+			return false;
+		}
+		if ($fk_unit == $fk_new_unit) {
+			return $value;
+		}
+
+		$sql = "SELECT rowid, scale, unit_type FROM ".$this->db->prefix()."c_units";
+		$sql .= " WHERE rowid IN (".$this->db->sanitize($fk_unit.", ".$fk_new_unit).")";
+
+		$resql = $this->db->query($sql);
+		if (!$resql) {
+			return false;
+		}
+
+		$unitsofconversion = array();
+		while ($obj = $this->db->fetch_object($resql)) {
+			$unitsofconversion[(int) $obj->rowid] = $obj;
+		}
+
+		if (!isset($unitsofconversion[$fk_unit]) || !isset($unitsofconversion[$fk_new_unit])) {
+			return false;
+		}
+		if ($unitsofconversion[$fk_unit]->unit_type != $unitsofconversion[$fk_new_unit]->unit_type) {
+			return false;
+		}
+		foreach ($unitsofconversion as $unitofconversion) {
+			// Out of the time unit type, a scale is an exponent of ten. Values like 88, 89, 97, 98 and 99 are
+			// placeholders for units having no metric scale (imperial units, litre, gallon): they can't be converted.
+			if ($unitofconversion->unit_type != 'time' && abs((float) $unitofconversion->scale) >= 10) {
+				return false;
+			}
+		}
+
+		$scaleofnewunit = $this->scaleOfUnitPow($fk_new_unit);
+		if (empty($scaleofnewunit)) {
+			return false;
+		}
+
+		return $value * $this->scaleOfUnitPow($fk_unit) / $scaleofnewunit;
 	}
 
 	/**
